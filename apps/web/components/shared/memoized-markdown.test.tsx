@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const markdownSpy = vi.fn();
@@ -68,6 +68,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   markdownSpy.mockClear();
+  vi.useRealTimers();
 });
 
 describe("MemoizedMarkdown", () => {
@@ -144,6 +145,44 @@ describe("MemoizedMarkdown", () => {
     first.unmount();
     render(<MemoizedMarkdown content={content} />);
     expect(markdownSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("MemoizedMarkdown live append coalescing", () => {
+  it("coalesces append bursts into one parse per flush interval and lands the final content", () => {
+    vi.useFakeTimers();
+    const view = render(<MemoizedMarkdown content="a" animateText />);
+    const afterMount = markdownSpy.mock.calls.length;
+    view.rerender(<MemoizedMarkdown content="ab" animateText />);
+    expect(markdownSpy.mock.calls.length).toBe(afterMount + 1);
+    for (const content of ["abc", "abcd", "abcde", "abcdef"]) {
+      view.rerender(<MemoizedMarkdown content={content} animateText />);
+    }
+    expect(markdownSpy.mock.calls.length).toBe(afterMount + 1);
+    act(() => vi.advanceTimersByTime(90));
+    expect(markdownSpy.mock.calls.length).toBe(afterMount + 2);
+    expect(view.container.textContent).toContain("abcdef");
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("shows rewrites immediately even while text motion is live", () => {
+    vi.useFakeTimers();
+    const view = render(<MemoizedMarkdown content="old" animateText />);
+    const afterMount = markdownSpy.mock.calls.length;
+    view.rerender(<MemoizedMarkdown content="replacement" animateText />);
+    expect(view.container.textContent).toContain("replacement");
+    expect(markdownSpy.mock.calls.length).toBeGreaterThan(afterMount);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never delays content when text motion is off", () => {
+    const view = render(<MemoizedMarkdown content="a" />);
+    view.rerender(<MemoizedMarkdown content="ab" />);
+    expect(view.container.textContent).toContain("ab");
+    view.rerender(<MemoizedMarkdown content="abc" />);
+    expect(view.container.textContent).toContain("abc");
   });
 });
 

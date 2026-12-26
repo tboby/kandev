@@ -1,6 +1,15 @@
 "use client";
 
-import { createElement, memo, useContext, useMemo, type ComponentProps } from "react";
+import {
+  createElement,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import {
   MarkdownFileLinkContext,
@@ -76,6 +85,66 @@ function renderStaticMarkdown(
 }
 
 /**
+ * Coalesce append-only content growth while text motion is live.
+ *
+ * Token streaming delivers content updates every animation frame, and each
+ * update re-parses the whole message. Flush at most once per interval with a
+ * trailing edge so the final content always lands. Rewrites (changes that are
+ * not pure appends) and renders without text motion always show the exact
+ * content immediately.
+ */
+const LIVE_APPEND_FLUSH_INTERVAL_MS = 90;
+
+function useStreamedMarkdownContent(content: string, live: boolean): string {
+  const [shown, setShown] = useState(content);
+  const latestRef = useRef(content);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFlushRef = useRef<number | null>(null);
+
+  const clearPendingTimer = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    latestRef.current = content;
+    const latest = content;
+    if (!live) {
+      clearPendingTimer();
+      lastFlushRef.current = null;
+      setShown((current) => (current === latest ? current : latest));
+      return;
+    }
+    if (shown === latest) return;
+    if (!latest.startsWith(shown)) {
+      clearPendingTimer();
+      lastFlushRef.current = Date.now();
+      setShown(latest);
+      return;
+    }
+    const elapsed =
+      lastFlushRef.current === null ? Number.POSITIVE_INFINITY : Date.now() - lastFlushRef.current;
+    const wait = Math.max(0, LIVE_APPEND_FLUSH_INTERVAL_MS - elapsed);
+    if (wait === 0) {
+      clearPendingTimer();
+      lastFlushRef.current = Date.now();
+      setShown(latest);
+      return;
+    }
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      lastFlushRef.current = Date.now();
+      setShown(latestRef.current);
+    }, wait);
+    return clearPendingTimer;
+  }, [content, live, shown]);
+
+  return live ? shown : content;
+}
+
+/**
  * Markdown renderer behind a `memo` boundary keyed on the `content` string.
  *
  * `content` is a primitive, so React compares it by value. Keep optional
@@ -132,7 +201,8 @@ export const MemoizedMarkdown = memo(function MemoizedMarkdown({
       worktreePath,
     ],
   );
-  const normalized = normalizeCached(content);
+  const renderedContent = useStreamedMarkdownContent(content, animateText);
+  const normalized = normalizeCached(renderedContent);
   const motionPlugins = useChatMarkdownMotion(normalized, animateText);
   const resolvedComponents = useMemo(() => {
     const base: Components = components ?? markdownComponents;
@@ -154,12 +224,18 @@ export const MemoizedMarkdown = memo(function MemoizedMarkdown({
 
   const staticComponents = components ?? markdownComponents;
   const componentSetId = componentSetIds.get(staticComponents);
+  // Reuse the previous element tree when no render input changed, so store or
+  // context updates that leave the content untouched never re-parse Markdown.
+  const tree = useMemo(() => {
+    if (componentSetId !== undefined && motionPlugins.length === 0) {
+      return renderStaticMarkdown(normalized, staticComponents, componentSetId);
+    }
+    return renderMarkdown(normalized, resolvedComponents, [...rehypePlugins, ...motionPlugins]);
+  }, [normalized, motionPlugins, resolvedComponents, componentSetId, staticComponents]);
   return (
     <MarkdownTaskContext.Provider value={taskId}>
       <MarkdownFileLinkContext.Provider value={fileLinkContext}>
-        {componentSetId !== undefined && motionPlugins.length === 0
-          ? renderStaticMarkdown(normalized, staticComponents, componentSetId)
-          : renderMarkdown(normalized, resolvedComponents, [...rehypePlugins, ...motionPlugins])}
+        {tree}
       </MarkdownFileLinkContext.Provider>
     </MarkdownTaskContext.Provider>
   );

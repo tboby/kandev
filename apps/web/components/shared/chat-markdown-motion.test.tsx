@@ -73,6 +73,7 @@ describe("chat Markdown reveals", () => {
     for (let i = 1; i < 40; i++)
       view.rerender(<MemoizedMarkdown content={"a".repeat(i + 1)} animateText />);
     expect(view.container.querySelectorAll(motionSelector).length).toBeLessThanOrEqual(1);
+    act(() => vi.advanceTimersByTime(90));
     act(() => vi.advanceTimersByTime(160));
     expect(view.container.querySelectorAll(motionSelector)).toHaveLength(0);
     view.unmount();
